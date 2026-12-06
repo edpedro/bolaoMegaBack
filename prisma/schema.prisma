@@ -1,0 +1,220 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+enum GameOrigin {
+  USER
+  AI
+}
+
+enum AiGenerationStatus {
+  NOT_STARTED
+  PENDING
+  PROCESSING
+  DONE
+  FAILED
+}
+
+enum ContestStatus {
+  ABERTO
+  FINALIZADO
+  CANCELADO
+}
+
+model User {
+  id                  String    @id @default(cuid())
+  name                String
+  cpfHash             String    @unique
+  cpfEncrypted        String
+  passwordHash        String?
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+  role                Role      @default(USER)
+  isActive            Boolean   @default(true)
+  manualGameCreatedAt DateTime?
+  aiGameGeneratedAt   DateTime?
+  otpHash             String?
+  otpExpiresAt        DateTime?
+  otpAttempts         Int       @default(0)
+  otpRequestedAt      DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  participations    Participation[] @relation("UserParticipations")
+  confirmedPayments Participation[] @relation("PaymentConfirmedBy")
+  games             Game[]
+  refreshTokens     RefreshToken[]
+  auditLogs         AuditLog[]
+  createdContests   MegaSenaContest[]
+
+  @@index([role])
+  @@index([isActive])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ip        String?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model BolaoSettings {
+  id                   String   @id @default("singleton")
+  currentContestNumber Int?
+  updatedAt            DateTime @updatedAt
+  updatedById          String?
+
+  @@map("bolao_settings")
+}
+
+model Participation {
+  id                  String             @id @default(cuid())
+  userId              String
+  targetContestNumber Int
+  amountCents         Int                @default(1200)
+  paymentStatus       PaymentStatus      @default(PENDING)
+  aiGenerationStatus  AiGenerationStatus @default(NOT_STARTED)
+  paidAt              DateTime?
+  paidByAdminId       String?
+  cancelledAt         DateTime?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  user        User  @relation("UserParticipations", fields: [userId], references: [id])
+  paidByAdmin User? @relation("PaymentConfirmedBy", fields: [paidByAdminId], references: [id])
+  games       Game[]
+
+  @@index([userId, createdAt])
+  @@index([paymentStatus, createdAt])
+  @@index([targetContestNumber])
+  @@map("participations")
+}
+
+model Game {
+  id                    String     @id @default(cuid())
+  userId                String
+  participationId       String
+  numbers               Int[]
+  normalizedCombination String     @unique
+  origin                GameOrigin
+  algorithmVersion      String?
+  deletedAt             DateTime?
+  createdAt             DateTime   @default(now())
+
+  user          User          @relation(fields: [userId], references: [id])
+  participation Participation @relation(fields: [participationId], references: [id], onDelete: Cascade)
+  results       GameResult[]
+
+  @@unique([participationId, origin])
+  @@unique([userId, origin])
+  @@index([userId])
+  @@index([origin])
+  @@index([deletedAt])
+  @@map("games")
+}
+
+model PaymentSettings {
+  id           String   @id @default("singleton")
+  pixKey       String
+  receiverName String
+  receiverCity String
+  qrCodeImage  String?
+  pixCopyPaste String
+  amountCents  Int      @default(1200)
+  updatedAt    DateTime @updatedAt
+  updatedById  String?
+
+  @@map("payment_settings")
+}
+
+model MegaSenaContest {
+  id            String         @id @default(cuid())
+  contestNumber Int            @unique
+  drawDate      DateTime
+  numbers       Int[]
+  prizeEstimated BigInt           @default(0)
+  status        ContestStatus  @default(ABERTO)
+  createdById   String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  results    GameResult[]
+  createdBy  User?           @relation(fields: [createdById], references: [id])
+
+  @@index([drawDate])
+  @@index([status])
+  @@map("mega_sena_contests")
+}
+
+model GameResult {
+  id         String   @id @default(cuid())
+  gameId     String
+  contestId  String
+  hits       Int
+  hitNumbers Int[]
+  checkedAt  DateTime @default(now())
+
+  game    Game           @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  contest MegaSenaContest @relation(fields: [contestId], references: [id], onDelete: Cascade)
+
+  @@unique([gameId, contestId])
+  @@index([contestId, hits])
+  @@map("game_results")
+}
+
+model NumberStatistics {
+  id                  String    @id @default(cuid())
+  number              Int       @unique
+  totalFrequency      Int       @default(0)
+  frequencyPercentage Float     @default(0)
+  lastAppearance      DateTime?
+  lastContestNumber   Int?
+  updatedAt           DateTime  @updatedAt
+
+  @@map("number_statistics")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([entity, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
