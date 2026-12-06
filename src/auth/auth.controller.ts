@@ -7,6 +7,7 @@ import {
   Post,
   Req,
   Res,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -100,7 +101,7 @@ export class AuthController {
       }
     }
 
-    throw lastError ?? new Error('No refresh token provided');
+    throw lastError ?? this.invalidRefreshToken();
   }
 
   @Post('logout')
@@ -135,10 +136,11 @@ export class AuthController {
 
   private setRefreshCookie(response: Response, session: AuthSession): void {
     const secure = this.config.get<string>('NODE_ENV') === 'production';
+    const sameSite: 'lax' | 'none' = secure ? 'none' : 'lax';
     const commonOptions = {
       httpOnly: true,
       secure,
-      sameSite: 'lax' as const,
+      sameSite,
       expires: session.refreshTokenExpiresAt,
     };
 
@@ -156,17 +158,25 @@ export class AuthController {
 
   private clearRefreshCookie(response: Response): void {
     const secure = this.config.get<string>('NODE_ENV') === 'production';
+    const sameSite: 'lax' | 'none' = secure ? 'none' : 'lax';
     response.clearCookie(REFRESH_COOKIE_NAME, {
       httpOnly: true,
       secure,
-      sameSite: 'lax',
+      sameSite,
       path: REFRESH_COOKIE_PATH,
     });
     response.clearCookie(REFRESH_COOKIE_NAME, {
       httpOnly: true,
       secure,
-      sameSite: 'lax',
+      sameSite,
       path: '/api/v1/auth',
+    });
+  }
+
+  private invalidRefreshToken(): UnauthorizedException {
+    return new UnauthorizedException({
+      code: 'INVALID_REFRESH_TOKEN',
+      message: 'Sessao invalida ou expirada',
     });
   }
 }

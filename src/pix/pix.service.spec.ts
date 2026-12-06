@@ -27,7 +27,7 @@ const SETTINGS = {
   receiverName: 'Joao Souza',
   receiverCity: 'SAO PAULO',
   qrCodeImage: 'data:image/png;base64,generated',
-  pixCopyPaste: '000201...',
+  pixCopyPaste: '00020126...payload-emv...',
   updatedAt: NOW,
   updatedById: ADMIN.id,
 };
@@ -44,6 +44,7 @@ describe('PixService', () => {
   let prisma: { paymentSettings: { findUnique: jest.Mock; upsert: jest.Mock } };
   let audit: { log: jest.Mock };
   let generator: { generate: jest.Mock };
+  let payloadGenerator: { gerar: jest.Mock };
   let service: PixService;
 
   beforeEach(() => {
@@ -56,10 +57,14 @@ describe('PixService', () => {
         .fn()
         .mockResolvedValue('data:image/png;base64,generated'),
     };
+    payloadGenerator = {
+      gerar: jest.fn().mockReturnValue('00020126...payload-emv...'),
+    };
     service = new PixService(
       prisma as unknown as PrismaService,
       audit as unknown as AuditService,
       generator as unknown as PixQrCodeGenerator,
+      payloadGenerator as unknown as PixPayloadGenerator,
     );
   });
 
@@ -77,16 +82,28 @@ describe('PixService', () => {
 
     const result = await service.update(ADMIN, DTO, META);
 
-    expect(generator.generate).toHaveBeenCalledWith('000201...');
+    expect(payloadGenerator.gerar).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chave: DTO.pixKey,
+        nome: DTO.receiverName,
+        cidade: DTO.receiverCity,
+        valorCents: DTO.amountCents,
+      }),
+    );
+    expect(generator.generate).toHaveBeenCalledWith(
+      '00020126...payload-emv...',
+    );
     expect(prisma.paymentSettings.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         update: expect.objectContaining({
+          pixCopyPaste: '00020126...payload-emv...',
           qrCodeImage: 'data:image/png;base64,generated',
           updatedById: ADMIN.id,
         }),
       }),
     );
     expect(result.qrCodeImage).toBe('data:image/png;base64,generated');
+    expect(result.pixCopyPaste).toBe('00020126...payload-emv...');
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'PIX_SETTINGS_UPDATED' }),
     );
