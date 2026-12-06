@@ -20,7 +20,6 @@ import {
   normalizeCpf,
 } from '../common/utils/cpf.util';
 import { parseDurationToMs } from '../common/utils/duration.util';
-import { hashOtp, otpMatches } from '../common/utils/otp.util';
 import { isUniqueConstraintError } from '../common/utils/prisma-error.util';
 import { generateOpaqueToken, sha256 } from '../common/utils/token.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -346,7 +345,7 @@ export class AuthService {
   private get refreshTtlMs(): number {
     return parseDurationToMs(
       this.config.get<string>('JWT_REFRESH_TTL'),
-      7 * 86_400_000,
+      30 * 86_400_000,
     );
   }
 

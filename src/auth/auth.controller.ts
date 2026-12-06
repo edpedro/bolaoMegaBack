@@ -84,13 +84,23 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<{ accessToken: string; user: AuthUserView }> {
-    const currentToken = this.readRefreshCookie(request);
-    const session = await this.authService.refresh(
-      currentToken,
-      requestMeta(request),
-    );
-    this.setRefreshCookie(response, session);
-    return { accessToken: session.accessToken, user: session.user };
+    const tokens = this.readRefreshCookie(request);
+    let lastError: Error | undefined;
+
+    for (const token of tokens) {
+      try {
+        const session = await this.authService.refresh(
+          token,
+          requestMeta(request),
+        );
+        this.setRefreshCookie(response, session);
+        return { accessToken: session.accessToken, user: session.user };
+      } catch (error) {
+        lastError = error as Error;
+      }
+    }
+
+    throw lastError ?? new Error('No refresh token provided');
   }
 
   @Post('logout')
@@ -101,8 +111,10 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
-    const currentToken = this.readRefreshCookie(request);
-    await this.authService.logout(currentToken, requestMeta(request));
+    const tokens = this.readRefreshCookie(request);
+    for (const token of tokens) {
+      await this.authService.logout(token, requestMeta(request));
+    }
     this.clearRefreshCookie(response);
   }
 
@@ -113,19 +125,32 @@ export class AuthController {
     return user;
   }
 
-  private readRefreshCookie(request: Request): string | undefined {
-    const cookies = request.cookies as Record<string, string> | undefined;
-    return cookies?.[REFRESH_COOKIE_NAME];
+  private readRefreshCookie(request: Request): string[] {
+    const cookies = request.cookies as
+      | Record<string, string | string[]>
+      | undefined;
+    const value = cookies?.[REFRESH_COOKIE_NAME];
+    return Array.isArray(value) ? value : value ? [value] : [];
   }
 
   private setRefreshCookie(response: Response, session: AuthSession): void {
     const secure = this.config.get<string>('NODE_ENV') === 'production';
-    response.cookie(REFRESH_COOKIE_NAME, session.refreshToken, {
+    const commonOptions = {
       httpOnly: true,
       secure,
-      sameSite: 'strict',
-      path: REFRESH_COOKIE_PATH,
+      sameSite: 'lax' as const,
       expires: session.refreshTokenExpiresAt,
+    };
+
+    response.cookie(REFRESH_COOKIE_NAME, session.refreshToken, {
+      ...commonOptions,
+      path: REFRESH_COOKIE_PATH,
+    });
+
+    response.cookie(REFRESH_COOKIE_NAME, '', {
+      ...commonOptions,
+      path: '/api/v1/auth',
+      expires: new Date(0),
     });
   }
 
@@ -134,8 +159,14 @@ export class AuthController {
     response.clearCookie(REFRESH_COOKIE_NAME, {
       httpOnly: true,
       secure,
-      sameSite: 'strict',
+      sameSite: 'lax',
       path: REFRESH_COOKIE_PATH,
+    });
+    response.clearCookie(REFRESH_COOKIE_NAME, {
+      httpOnly: true,
+      secure,
+      sameSite: 'lax',
+      path: '/api/v1/auth',
     });
   }
 }

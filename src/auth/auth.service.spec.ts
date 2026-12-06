@@ -57,7 +57,7 @@ function createConfigMock(): ConfigService {
   const values: Record<string, string> = {
     CPF_HMAC_SECRET: 'test-hmac-secret',
     CPF_ENC_KEY: TEST_ENC_KEY,
-    JWT_REFRESH_TTL: '7d',
+    JWT_REFRESH_TTL: '30d',
   };
 
   return {
