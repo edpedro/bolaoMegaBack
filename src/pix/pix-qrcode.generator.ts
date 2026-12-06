@@ -5,9 +5,10 @@ import * as QRCode from 'qrcode';
 export class PixQrCodeGenerator {
   async generate(payload: string): Promise<string> {
     return QRCode.toDataURL(payload, {
-      errorCorrectionLevel: 'M',
-      margin: 1,
-      width: 512,
+      errorCorrectionLevel: 'H',
+      margin: 4,
+      width: 1024,
+      type: 'image/png',
     });
   }
 }

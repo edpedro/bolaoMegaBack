@@ -10,6 +10,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdatePixSettingsDto } from './dto/update-pix-settings.dto';
 import { PixQrCodeGenerator } from './pix-qrcode.generator';
+import { PixPayloadGenerator } from './pix-payload-generator';
 
 export interface PixSettingsView {
   amountCents: number;
@@ -28,6 +29,7 @@ export class PixService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly qrCodeGenerator: PixQrCodeGenerator,
+    private readonly pixPayloadGenerator: PixPayloadGenerator,
   ) {}
 
   async getSettings(): Promise<PixSettingsView> {
@@ -50,7 +52,14 @@ export class PixService {
     dto: UpdatePixSettingsDto,
     meta: RequestMeta,
   ): Promise<PixSettingsView> {
-    const qrCodeImage = await this.resolveQrCodeImage(dto);
+    const pixCopyPaste = this.pixPayloadGenerator.gerar({
+      chave: dto.pixKey.trim(),
+      nome: dto.receiverName.trim(),
+      cidade: dto.receiverCity.trim(),
+      valorCents: dto.amountCents,
+    });
+
+    const qrCodeImage = await this.resolveQrCodeImage(dto, pixCopyPaste);
 
     const settings = await this.prisma.paymentSettings.upsert({
       where: { id: 'singleton' },
@@ -58,7 +67,7 @@ export class PixService {
         pixKey: dto.pixKey.trim(),
         receiverName: dto.receiverName.trim(),
         receiverCity: dto.receiverCity.trim(),
-        pixCopyPaste: dto.pixCopyPaste.trim(),
+        pixCopyPaste,
         qrCodeImage,
         amountCents: dto.amountCents,
         updatedById: actor.id,
@@ -68,7 +77,7 @@ export class PixService {
         pixKey: dto.pixKey.trim(),
         receiverName: dto.receiverName.trim(),
         receiverCity: dto.receiverCity.trim(),
-        pixCopyPaste: dto.pixCopyPaste.trim(),
+        pixCopyPaste,
         qrCodeImage,
         amountCents: dto.amountCents,
         updatedById: actor.id,
@@ -93,6 +102,7 @@ export class PixService {
 
   private async resolveQrCodeImage(
     dto: UpdatePixSettingsDto,
+    pixCopyPaste: string,
   ): Promise<string> {
     const provided = dto.qrCodeImage?.trim();
     if (provided) {
@@ -100,7 +110,7 @@ export class PixService {
     }
 
     try {
-      return await this.qrCodeGenerator.generate(dto.pixCopyPaste.trim());
+      return await this.qrCodeGenerator.generate(pixCopyPaste);
     } catch {
       throw new UnprocessableEntityException({
         code: 'PIX_QRCODE_GENERATION_FAILED',

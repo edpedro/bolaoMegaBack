@@ -7,6 +7,7 @@ import {
 } from '../common/interfaces/authenticated-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { PixQrCodeGenerator } from './pix-qrcode.generator';
+import { PixPayloadGenerator } from './pix-payload-generator';
 import { PixService } from './pix.service';
 
 const ADMIN: AuthenticatedUser = {
