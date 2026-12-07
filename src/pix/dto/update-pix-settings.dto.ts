@@ -11,7 +11,12 @@ import {
 } from 'class-validator';
 
 export class UpdatePixSettingsDto {
-  @ApiProperty({ example: 'bolao@exemplo.com', maxLength: 200 })
+  @ApiProperty({
+    example: '+5581999999999',
+    description:
+      'Numero de celular com DDD. Parenteses, espacos e tracos sao removidos automaticamente.',
+    maxLength: 200,
+  })
   @IsString()
   @MinLength(1)
   @MaxLength(200)

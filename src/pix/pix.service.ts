@@ -9,6 +9,7 @@ import {
 } from '../common/interfaces/authenticated-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdatePixSettingsDto } from './dto/update-pix-settings.dto';
+import { isTelefonePixValido, normalizarChavePix } from './pix-key.util';
 import { PixQrCodeGenerator } from './pix-qrcode.generator';
 import { PixPayloadGenerator } from './pix-payload-generator';
 
@@ -52,8 +53,17 @@ export class PixService {
     dto: UpdatePixSettingsDto,
     meta: RequestMeta,
   ): Promise<PixSettingsView> {
+    const pixKey = normalizarChavePix(dto.pixKey);
+    if (pixKey.startsWith('+55') && !isTelefonePixValido(pixKey)) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_PIX_KEY',
+        message:
+          'Chave PIX deve ser um celular no formato +55DDNNNNNNNNN',
+      });
+    }
+
     const pixCopyPaste = this.pixPayloadGenerator.gerar({
-      chave: dto.pixKey.trim(),
+      chave: pixKey,
       nome: dto.receiverName.trim(),
       cidade: dto.receiverCity.trim(),
       valorCents: dto.amountCents,
@@ -64,7 +74,7 @@ export class PixService {
     const settings = await this.prisma.paymentSettings.upsert({
       where: { id: 'singleton' },
       update: {
-        pixKey: dto.pixKey.trim(),
+        pixKey,
         receiverName: dto.receiverName.trim(),
         receiverCity: dto.receiverCity.trim(),
         pixCopyPaste,
@@ -74,7 +84,7 @@ export class PixService {
       },
       create: {
         id: 'singleton',
-        pixKey: dto.pixKey.trim(),
+        pixKey,
         receiverName: dto.receiverName.trim(),
         receiverCity: dto.receiverCity.trim(),
         pixCopyPaste,

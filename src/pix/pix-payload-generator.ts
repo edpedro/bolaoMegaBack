@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { normalizarChavePix } from './pix-key.util';
 
 @Injectable()
 export class PixPayloadGenerator {
@@ -24,8 +25,10 @@ export class PixPayloadGenerator {
     return texto
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Za-z0-9 ]/g, '')
       .toUpperCase()
-      .slice(0, max);
+      .slice(0, max)
+      .trim();
   }
 
   gerar({
@@ -43,7 +46,9 @@ export class PixPayloadGenerator {
   }): string {
     const valor = (valorCents / 100).toFixed(2);
 
-    const conta = this.campo('00', 'br.gov.bcb.pix') + this.campo('01', chave);
+    const conta =
+      this.campo('00', 'br.gov.bcb.pix') +
+      this.campo('01', normalizarChavePix(chave));
 
     const semCrc =
       this.campo('00', '01') +
