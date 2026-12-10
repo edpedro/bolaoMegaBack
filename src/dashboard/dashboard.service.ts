@@ -42,6 +42,7 @@ export interface MyDashboardView {
   games: DashboardGameView[];
   canCreateManualGame: boolean;
   aiGameGenerated: boolean;
+  pendingManualGameParticipationId: string | null;
 }
 
 export interface ContestStats {
@@ -110,6 +111,7 @@ export class DashboardService {
       lastContest,
       user,
       games,
+      pendingManualGame,
     ] = await this.prisma.$transaction([
       this.prisma.user.count({
         where: {
@@ -210,6 +212,26 @@ export class DashboardService {
           },
         },
       }),
+      this.prisma.game.findFirst({
+        where: {
+          userId,
+          origin: GameOrigin.AI,
+          deletedAt: null,
+          participation: {
+            is: {
+              cancelledAt: null,
+              games: {
+                none: {
+                  origin: GameOrigin.USER,
+                  deletedAt: null,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { participationId: true },
+      }),
     ]);
 
     const lastContestStats = lastContest
@@ -231,6 +253,9 @@ export class DashboardService {
 
     const resultsByGameId = new Map(
       lastContest?.results.map((r) => [r.gameId, r]) ?? [],
+    );
+    const hasActiveManualGame = games.some(
+      (game) => game.origin === GameOrigin.USER,
     );
 
     return {
@@ -264,6 +289,10 @@ export class DashboardService {
       }),
       canCreateManualGame: !user?.manualGameCreatedAt,
       aiGameGenerated: Boolean(user?.aiGameGeneratedAt),
+      pendingManualGameParticipationId:
+        !user?.manualGameCreatedAt && !hasActiveManualGame && pendingManualGame
+          ? pendingManualGame.participationId
+          : null,
     };
   }
 

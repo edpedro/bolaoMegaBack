@@ -48,6 +48,24 @@ export class ParticipationsController {
     );
   }
 
+  @Post('restore-manual-game')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({
+    summary:
+      'Adiciona o jogo manual a participacao que ja possui o jogo da IA, sem novo pagamento',
+  })
+  restoreManualGame(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateParticipationDto,
+    @Req() request: Request,
+  ): Promise<ParticipationDetailView> {
+    return this.participationsService.restoreManualGame(
+      user,
+      dto,
+      requestMeta(request),
+    );
+  }
+
   @Get('my')
   @ApiOperation({ summary: 'Lista as participacoes do usuario autenticado' })
   listMine(

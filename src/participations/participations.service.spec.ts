@@ -279,6 +279,30 @@ describe('ParticipationsService', () => {
       expect(prisma.participation.create).not.toHaveBeenCalled();
     });
 
+    it('rejeita jogo manual igual ao jogo gerado pela IA do participante', async () => {
+      configuredSettings(prisma);
+      prisma.game.findUnique.mockResolvedValue({
+        id: 'game-ai',
+        origin: GameOrigin.AI,
+        userId: USER.id,
+      });
+
+      await expect(
+        service.create(USER, { numbers: [2, 14, 25, 31, 45, 59] }, META),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: { code: 'DUPLICATE_COMBINATION' },
+      });
+
+      expect(prisma.game.findUnique).toHaveBeenCalledWith({
+        where: { normalizedCombination: '02-14-25-31-45-59' },
+        select: { id: true },
+      });
+      expect(prisma.participation.create).not.toHaveBeenCalled();
+      expect(prisma.game.create).not.toHaveBeenCalled();
+      expect(aiGeneration.generateForUser).not.toHaveBeenCalled();
+    });
+
     it('converte corrida de unicidade (P2002) em DUPLICATE_COMBINATION', async () => {
       configuredSettings(prisma);
       prisma.game.findUnique.mockResolvedValue(null);

@@ -311,6 +311,157 @@ export class ParticipationsService {
     }
   }
 
+  async restoreManualGame(
+    user: AuthenticatedUser,
+    dto: CreateParticipationDto,
+    meta: RequestMeta,
+  ): Promise<ParticipationDetailView> {
+    if (!isValidCombination(dto.numbers)) {
+      throw new BadRequestException({
+        code: 'INVALID_COMBINATION',
+        message: 'Selecione exatamente 6 numeros distintos entre 1 e 60',
+      });
+    }
+
+    const numbers = sortNumbers(dto.numbers);
+    const normalizedCombination = normalizeCombination(numbers);
+
+    try {
+      const { participationId, gameId } = await this.prisma.$transaction(
+        async (tx) => {
+          const aiGame = await tx.game.findFirst({
+            where: {
+              userId: user.id,
+              origin: GameOrigin.AI,
+              deletedAt: null,
+            },
+            orderBy: { createdAt: 'asc' },
+            select: {
+              participationId: true,
+              participation: {
+                select: {
+                  id: true,
+                  cancelledAt: true,
+                  games: {
+                    where: { deletedAt: null },
+                    select: { origin: true },
+                  },
+                },
+              },
+            },
+          });
+
+          if (!aiGame) {
+            throw new UnprocessableEntityException({
+              code: 'AI_GAME_NOT_FOUND',
+              message:
+                'Nenhum jogo da IA encontrado para completar o jogo manual',
+            });
+          }
+
+          const participation = aiGame.participation;
+
+          if (participation.cancelledAt !== null) {
+            throw new UnprocessableEntityException({
+              code: 'PARTICIPATION_CANCELLED',
+              message:
+                'A participacao que possui o jogo da IA esta cancelada',
+            });
+          }
+
+          if (
+            participation.games.some(
+              (game) => game.origin === GameOrigin.USER,
+            )
+          ) {
+            throw new ConflictException({
+              code: 'MANUAL_GAME_ALREADY_EXISTS',
+              message: 'Esta participacao ja possui um jogo manual',
+            });
+          }
+
+          const activeManualGame = await tx.game.findFirst({
+            where: {
+              userId: user.id,
+              origin: GameOrigin.USER,
+              deletedAt: null,
+            },
+            select: { id: true },
+          });
+
+          if (activeManualGame) {
+            throw new ConflictException({
+              code: 'MANUAL_GAME_ALREADY_EXISTS',
+              message: 'Este participante ja possui um jogo manual ativo',
+            });
+          }
+
+          const claim = await tx.user.updateMany({
+            where: { id: user.id, manualGameCreatedAt: null },
+            data: { manualGameCreatedAt: new Date() },
+          });
+
+          if (claim.count === 0) {
+            throw new ConflictException({
+              code: 'MANUAL_GAME_ALREADY_CREATED',
+              message:
+                'Voce ja criou seu jogo manual. Cada participante pode criar apenas um.',
+            });
+          }
+
+          await tx.game.deleteMany({
+            where: {
+              userId: user.id,
+              origin: GameOrigin.USER,
+              deletedAt: { not: null },
+            },
+          });
+
+          const existing = await tx.game.findUnique({
+            where: { normalizedCombination },
+            select: { id: true },
+          });
+
+          if (existing) {
+            throw this.duplicateCombination();
+          }
+
+          const game = await tx.game.create({
+            data: {
+              userId: user.id,
+              participationId: participation.id,
+              numbers,
+              normalizedCombination,
+              origin: GameOrigin.USER,
+            },
+            select: { id: true },
+          });
+
+          return { participationId: participation.id, gameId: game.id };
+        },
+      );
+
+      await this.audit.log({
+        userId: user.id,
+        action: 'MANUAL_GAME_RESTORED',
+        entity: 'Game',
+        entityId: gameId,
+        metadata: {
+          participationId,
+          normalizedCombination,
+        },
+        ...meta,
+      });
+
+      return this.findOne(user, participationId);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw this.duplicateCombination();
+      }
+      throw error;
+    }
+  }
+
   async listMine(
     userId: string,
     query: ListParticipationsQueryDto,

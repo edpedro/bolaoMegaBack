@@ -15,7 +15,7 @@ const LAST_CONTEST = {
 describe('DashboardService', () => {
   let prisma: {
     user: { count: jest.Mock; findUnique: jest.Mock };
-    game: { count: jest.Mock; findMany: jest.Mock };
+    game: { count: jest.Mock; findMany: jest.Mock; findFirst: jest.Mock };
     participation: {
       count: jest.Mock;
       aggregate: jest.Mock;
@@ -38,7 +38,7 @@ describe('DashboardService', () => {
           aiGameGeneratedAt: null,
         }),
       },
-      game: { count: jest.fn(), findMany: jest.fn() },
+      game: { count: jest.fn(), findMany: jest.fn(), findFirst: jest.fn() },
       participation: {
         count: jest.fn(),
         aggregate: jest.fn(),
@@ -73,6 +73,7 @@ describe('DashboardService', () => {
       .mockResolvedValueOnce(3)
       .mockResolvedValueOnce(2);
     prisma.game.findMany.mockResolvedValue([]);
+    prisma.game.findFirst.mockResolvedValue(null);
     prisma.participation.count.mockResolvedValue(1);
     prisma.gameResult.count
       .mockResolvedValueOnce(5)
@@ -140,6 +141,7 @@ describe('DashboardService', () => {
       games: [],
       canCreateManualGame: true,
       aiGameGenerated: false,
+      pendingManualGameParticipationId: null,
     });
   });
 

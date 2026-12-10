@@ -181,6 +181,93 @@ describe('AiGenerationService', () => {
     expect(result.aiGenerationStatus).toBe(AiGenerationStatus.DONE);
   });
 
+  it('nao persiste a mesma combinacao do jogo manual e tenta novamente', async () => {
+    prisma.participation.findUnique.mockResolvedValue(participationRecord());
+    prisma.participation.updateMany.mockResolvedValue({ count: 1 });
+    prisma.game.findFirst.mockResolvedValue(null);
+    generator.generate
+      .mockResolvedValueOnce({
+        numbers: [5, 10, 23, 33, 42, 53],
+        algorithmVersion: 'stats-v1',
+      })
+      .mockResolvedValueOnce({
+        numbers: [2, 14, 25, 31, 45, 59],
+        algorithmVersion: 'stats-v1',
+      });
+    prisma.game.create
+      .mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+          code: 'P2002',
+          clientVersion: 'test',
+          meta: { target: ['normalized_combination'] },
+        }),
+      )
+      .mockResolvedValueOnce({
+        id: 'game-ai',
+        numbers: [2, 14, 25, 31, 45, 59],
+        algorithmVersion: 'stats-v1',
+      });
+
+    const result = await service.dispatch('participation-1', META);
+
+    expect(generator.generate).toHaveBeenCalledTimes(2);
+    expect(prisma.game.create).toHaveBeenCalledTimes(2);
+
+    const primeiraTentativa = prisma.game.create.mock.calls[0][0];
+    const segundaTentativa = prisma.game.create.mock.calls[1][0];
+    expect(primeiraTentativa.data.normalizedCombination).toBe(
+      '05-10-23-33-42-53',
+    );
+    expect(segundaTentativa.data.normalizedCombination).toBe(
+      '02-14-25-31-45-59',
+    );
+    expect(segundaTentativa.data.normalizedCombination).not.toBe(
+      primeiraTentativa.data.normalizedCombination,
+    );
+    expect(result.aiGenerationStatus).toBe(AiGenerationStatus.DONE);
+    expect(result.aiGame).toMatchObject({ id: 'game-ai' });
+  });
+
+  it('nao cria um segundo jogo AI quando a unicidade detecta um jogo existente', async () => {
+    prisma.participation.findUnique.mockResolvedValue(participationRecord());
+    prisma.participation.updateMany.mockResolvedValue({ count: 1 });
+    const jogoAiExistente = {
+      id: 'game-ai-existing',
+      numbers: [2, 14, 25, 31, 45, 59],
+      normalizedCombination: '02-14-25-31-45-59',
+      origin: GameOrigin.AI,
+      algorithmVersion: 'stats-v1',
+      createdAt: NOW,
+    };
+    prisma.game.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(jogoAiExistente);
+    generator.generate.mockResolvedValue({
+      numbers: [2, 14, 25, 31, 45, 59],
+      algorithmVersion: 'stats-v1',
+    });
+    prisma.game.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: 'test',
+        meta: { target: ['userId', 'origin'] },
+      }),
+    );
+
+    const result = await service.dispatch('participation-1', META);
+
+    expect(generator.generate).toHaveBeenCalledTimes(1);
+    expect(prisma.game.create).toHaveBeenCalledTimes(1);
+    expect(result.aiGenerationStatus).toBe(AiGenerationStatus.DONE);
+    expect(result.aiGame).toEqual(jogoAiExistente);
+    expect(prisma.participation.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'participation-1' },
+        data: { aiGenerationStatus: AiGenerationStatus.DONE },
+      }),
+    );
+  });
+
   it('marca FAILED quando o gerador esta indisponivel', async () => {
     prisma.participation.findUnique.mockResolvedValue(participationRecord());
     prisma.participation.updateMany.mockResolvedValue({ count: 1 });

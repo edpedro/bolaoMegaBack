@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   Patch,
+  Post,
   Query,
   Req,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import {
   AdminUserDetail,
   AdminUserSummary,
+  ReleaseManualGameView,
   UsersService,
 } from './users.service';
 
@@ -77,6 +79,23 @@ export class AdminUsersController {
       actor,
       id,
       dto.role,
+      requestMeta(request),
+    );
+  }
+
+  @Post(':id/release-manual-game')
+  @ApiOperation({
+    summary:
+      'Libera um novo jogo manual para o usuario, mantendo o jogo da IA intacto (somente ADMIN)',
+  })
+  releaseManualGame(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id') id: string,
+    @Req() request: Request,
+  ): Promise<ReleaseManualGameView> {
+    return this.usersService.releaseManualGame(
+      actor,
+      id,
       requestMeta(request),
     );
   }

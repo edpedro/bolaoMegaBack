@@ -1,10 +1,11 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PaymentStatus, Prisma, Role } from '@prisma/client';
+import { GameOrigin, PaymentStatus, Prisma, Role } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import {
   buildPaginationMeta,
@@ -33,6 +34,16 @@ export interface AdminUserSummary extends PublicParticipant {
   cpfMasked: string;
   role: Role;
   isActive: boolean;
+  manualGameCreatedAt: Date | null;
+  aiGameGeneratedAt: Date | null;
+}
+
+export interface ReleaseManualGameView {
+  userId: string;
+  alreadyReleased: boolean;
+  removedDeletedManualGames: number;
+  manualGameCreatedAt: Date | null;
+  aiGameGeneratedAt: Date | null;
 }
 
 export interface AdminUserDetail extends AdminUserSummary {
@@ -64,6 +75,8 @@ interface AdminUserRecord {
   role: Role;
   isActive: boolean;
   createdAt: Date;
+  manualGameCreatedAt: Date | null;
+  aiGameGeneratedAt: Date | null;
   _count: { games: number; participations: number };
   participations: Array<{ paymentStatus: PaymentStatus }>;
 }
@@ -197,6 +210,8 @@ export class UsersService {
           role: true,
           isActive: true,
           createdAt: true,
+          manualGameCreatedAt: true,
+          aiGameGeneratedAt: true,
           _count: {
             select: {
               games: {
@@ -233,6 +248,8 @@ export class UsersService {
         role: true,
         isActive: true,
         createdAt: true,
+        manualGameCreatedAt: true,
+        aiGameGeneratedAt: true,
         updatedAt: true,
         failedLoginAttempts: true,
         lockedUntil: true,
@@ -343,6 +360,8 @@ export class UsersService {
             role: true,
             isActive: true,
             createdAt: true,
+            manualGameCreatedAt: true,
+            aiGameGeneratedAt: true,
             _count: {
             select: {
               games: {
@@ -430,6 +449,8 @@ export class UsersService {
             role: true,
             isActive: true,
             createdAt: true,
+            manualGameCreatedAt: true,
+            aiGameGeneratedAt: true,
             _count: {
             select: {
               games: {
@@ -464,6 +485,100 @@ export class UsersService {
     return this.toAdminSummary(updated);
   }
 
+  async releaseManualGame(
+    actor: AuthenticatedUser,
+    id: string,
+    meta: RequestMeta,
+  ): Promise<ReleaseManualGameView> {
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        const user = await tx.user.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            manualGameCreatedAt: true,
+            aiGameGeneratedAt: true,
+          },
+        });
+
+        if (!user) {
+          throw new NotFoundException({
+            code: 'USER_NOT_FOUND',
+            message: 'Usuario nao encontrado',
+          });
+        }
+
+        const activeManualGame = await tx.game.findFirst({
+          where: {
+            userId: id,
+            origin: GameOrigin.USER,
+            deletedAt: null,
+          },
+          select: { id: true },
+        });
+
+        if (activeManualGame) {
+          throw new ConflictException({
+            code: 'MANUAL_GAME_ALREADY_EXISTS',
+            message:
+              'Este participante ja possui um jogo manual ativo e nao pode ser liberado',
+          });
+        }
+
+        const removed = await tx.game.deleteMany({
+          where: {
+            userId: id,
+            origin: GameOrigin.USER,
+            deletedAt: { not: null },
+          },
+        });
+
+        const alreadyReleased = user.manualGameCreatedAt === null;
+
+        const updated = alreadyReleased
+          ? user
+          : await tx.user.update({
+              where: { id },
+              data: { manualGameCreatedAt: null },
+              select: {
+                id: true,
+                manualGameCreatedAt: true,
+                aiGameGeneratedAt: true,
+              },
+            });
+
+        return {
+          user: updated,
+          alreadyReleased,
+          removedDeletedManualGames: removed.count,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    if (!result.alreadyReleased || result.removedDeletedManualGames > 0) {
+      await this.audit.log({
+        userId: actor.id,
+        action: 'USER_MANUAL_GAME_RELEASED',
+        entity: 'User',
+        entityId: id,
+        metadata: {
+          aiGameGeneratedAt: result.user.aiGameGeneratedAt,
+          removedDeletedManualGames: result.removedDeletedManualGames,
+        },
+        ...meta,
+      });
+    }
+
+    return {
+      userId: result.user.id,
+      alreadyReleased: result.alreadyReleased,
+      removedDeletedManualGames: result.removedDeletedManualGames,
+      manualGameCreatedAt: result.user.manualGameCreatedAt,
+      aiGameGeneratedAt: result.user.aiGameGeneratedAt,
+    };
+  }
+
   private buildAdminWhere(query: ListUsersQueryDto): Prisma.UserWhereInput {
     const where: Prisma.UserWhereInput = {};
 
@@ -495,6 +610,8 @@ export class UsersService {
       cpfMasked: this.maskStoredCpf(user.cpfEncrypted),
       role: user.role,
       isActive: user.isActive,
+      manualGameCreatedAt: user.manualGameCreatedAt,
+      aiGameGeneratedAt: user.aiGameGeneratedAt,
       gamesCount: user._count.games,
       participationsCount: user._count.participations,
       participationStatus: user.participations[0]?.paymentStatus ?? 'NONE',
