@@ -33,7 +33,7 @@ export class AdminAiGamesController {
   @Get('games/export')
   @ApiOperation({
     summary:
-      'Exporta planilha Excel com jogos, nomes, CPFs e status dos participantes (somente ADMIN)',
+      'Exporta planilha Excel com todos os jogos (manuais e IA), nomes, CPFs e status (somente ADMIN)',
   })
   async export(
     @CurrentUser() actor: AuthenticatedUser,

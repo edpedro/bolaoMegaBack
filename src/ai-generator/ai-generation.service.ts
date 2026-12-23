@@ -298,26 +298,41 @@ export class AiGenerationService {
     query: ListAiGamesQueryDto,
     meta: RequestMeta,
   ): Promise<AiGamesExportResult> {
-    const where: Prisma.ParticipationWhereInput = {};
+    const participationWhere: Prisma.ParticipationWhereInput = {};
     if (query.contestNumber) {
-      where.targetContestNumber = query.contestNumber;
+      participationWhere.targetContestNumber = query.contestNumber;
     }
     if (query.search?.trim()) {
-      where.user = {
+      participationWhere.user = {
         name: { contains: query.search.trim(), mode: 'insensitive' },
       };
     }
 
-    const participations = await this.prisma.participation.findMany({
+    const where: Prisma.GameWhereInput = {
+      origin: { in: [GameOrigin.USER, GameOrigin.AI] },
+      deletedAt: null,
+      ...(Object.keys(participationWhere).length > 0
+        ? { participation: { is: participationWhere } }
+        : {}),
+    };
+
+    const games = await this.prisma.game.findMany({
       where,
       orderBy: {
         createdAt: query.sort === 'createdAt:asc' ? 'asc' : 'desc',
       },
       include: {
-        user: { select: { name: true, cpfEncrypted: true } },
-        games: {
-          where: { deletedAt: null },
-          select: { numbers: true, origin: true, algorithmVersion: true },
+        participation: {
+          select: {
+            targetContestNumber: true,
+            paymentStatus: true,
+            aiGenerationStatus: true,
+            amountCents: true,
+            createdAt: true,
+            paidAt: true,
+            cancelledAt: true,
+            user: { select: { name: true, cpfEncrypted: true } },
+          },
         },
       },
     });
@@ -326,18 +341,19 @@ export class AiGenerationService {
     workbook.creator = 'Bolao dos Amigos';
     workbook.created = new Date();
 
-    const sheet = workbook.addWorksheet('Participacoes e jogos');
+    const sheet = workbook.addWorksheet('Jogos');
     sheet.columns = [
       { header: 'Participante', key: 'participantName', width: 32 },
       { header: 'CPF', key: 'cpf', width: 18 },
       { header: 'Concurso', key: 'contestNumber', width: 12 },
-      { header: 'Dezenas (manual)', key: 'manualNumbers', width: 26 },
-      { header: 'Dezenas (IA)', key: 'aiNumbers', width: 26 },
-      { header: 'Algoritmo IA', key: 'algorithmVersion', width: 16 },
+      { header: 'Tipo', key: 'origin', width: 10 },
+      { header: 'Dezenas', key: 'numbers', width: 26 },
+      { header: 'Algoritmo', key: 'algorithmVersion', width: 16 },
       { header: 'Status', key: 'paymentStatus', width: 14 },
       { header: 'Status IA', key: 'aiGenerationStatus', width: 16 },
       { header: 'Valor', key: 'amount', width: 14 },
-      { header: 'Criado em', key: 'createdAt', width: 20 },
+      { header: 'Jogo criado em', key: 'createdAt', width: 20 },
+      { header: 'Participacao criada em', key: 'participationCreatedAt', width: 22 },
       { header: 'Pago em', key: 'paidAt', width: 20 },
       { header: 'Cancelado em', key: 'cancelledAt', width: 20 },
     ];
@@ -352,27 +368,25 @@ export class AiGenerationService {
     headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
     headerRow.height = 22;
 
-    for (const participation of participations) {
-      const manualGame = participation.games.find(
-        (game) => game.origin === GameOrigin.USER,
-      );
-      const aiGame = participation.games.find(
-        (game) => game.origin === GameOrigin.AI,
-      );
-
+    for (const game of games) {
+      const participation = game.participation;
       const row = sheet.addRow({
         participantName: participation.user.name,
         cpf: this.formatStoredCpf(participation.user.cpfEncrypted),
         contestNumber: participation.targetContestNumber,
-        manualNumbers: this.formatNumbers(manualGame?.numbers),
-        aiNumbers: this.formatNumbers(aiGame?.numbers),
-        algorithmVersion: aiGame?.algorithmVersion ?? '—',
+        origin: game.origin === GameOrigin.AI ? 'IA' : 'Manual',
+        numbers: this.formatNumbers(game.numbers),
+        algorithmVersion:
+          game.origin === GameOrigin.AI
+            ? game.algorithmVersion ?? '—'
+            : '—',
         paymentStatus: this.paymentStatusLabel(participation.paymentStatus),
         aiGenerationStatus: this.aiStatusLabel(
           participation.aiGenerationStatus,
         ),
         amount: participation.amountCents / 100,
-        createdAt: participation.createdAt,
+        createdAt: game.createdAt,
+        participationCreatedAt: participation.createdAt,
         paidAt: participation.paidAt,
         cancelledAt: participation.cancelledAt,
       });
@@ -380,6 +394,7 @@ export class AiGenerationService {
       row.getCell('cpf').numFmt = '@';
       row.getCell('amount').numFmt = '"R$" #,##0.00';
       row.getCell('createdAt').numFmt = 'dd/mm/yyyy hh:mm';
+      row.getCell('participationCreatedAt').numFmt = 'dd/mm/yyyy hh:mm';
       row.getCell('paidAt').numFmt = 'dd/mm/yyyy hh:mm';
       row.getCell('cancelledAt').numFmt = 'dd/mm/yyyy hh:mm';
 
@@ -397,7 +412,7 @@ export class AiGenerationService {
 
     sheet.autoFilter = {
       from: { row: 1, column: 1 },
-      to: { row: Math.max(participations.length + 1, 1), column: 12 },
+      to: { row: Math.max(games.length + 1, 1), column: 13 },
     };
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
 
@@ -406,21 +421,21 @@ export class AiGenerationService {
       .toISOString()
       .replace(/[-:T]/g, '')
       .slice(0, 12);
-    const filename = `bolao-participacoes-${stamp}.xlsx`;
+    const filename = `bolao-jogos-${stamp}.xlsx`;
 
     await this.audit.log({
       userId: actor.id,
-      action: 'PARTICIPATIONS_EXPORTED',
-      entity: 'Participation',
+      action: 'GAMES_EXPORTED',
+      entity: 'Game',
       metadata: {
-        total: participations.length,
+        total: games.length,
         search: query.search?.trim() || null,
         contestNumber: query.contestNumber ?? null,
       },
       ...meta,
     });
 
-    return { buffer, filename, total: participations.length };
+    return { buffer, filename, total: games.length };
   }
 
   private formatNumbers(numbers: number[] | undefined): string {

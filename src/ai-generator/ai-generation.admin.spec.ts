@@ -251,54 +251,67 @@ describe('AiGenerationService (admin)', () => {
     });
   });
 
-  it('exporta planilha com jogos, nomes, CPFs e status pendente/pago', async () => {
-    prisma.participation.findMany.mockResolvedValue([
+  it('exporta planilha com todos os jogos manuais e IA, nomes, CPFs e status', async () => {
+    prisma.game.findMany.mockResolvedValue([
       {
-        id: 'participation-1',
-        targetContestNumber: 2950,
-        paymentStatus: PaymentStatus.PENDING,
-        aiGenerationStatus: AiGenerationStatus.NOT_STARTED,
-        amountCents: 1200,
+        id: 'game-manual-1',
+        numbers: [1, 2, 3, 4, 5, 6],
+        origin: GameOrigin.USER,
+        algorithmVersion: null,
         createdAt: NOW,
-        paidAt: null,
-        cancelledAt: null,
-        user: {
-          name: 'Ana',
-          cpfEncrypted: encryptCpf('11144477735', CPF_ENC_KEY),
-        },
-        games: [
-          {
-            numbers: [1, 2, 3, 4, 5, 6],
-            origin: GameOrigin.USER,
-            algorithmVersion: null,
+        participation: {
+          targetContestNumber: 2950,
+          paymentStatus: PaymentStatus.PENDING,
+          aiGenerationStatus: AiGenerationStatus.NOT_STARTED,
+          amountCents: 1200,
+          createdAt: NOW,
+          paidAt: null,
+          cancelledAt: null,
+          user: {
+            name: 'Ana',
+            cpfEncrypted: encryptCpf('11144477735', CPF_ENC_KEY),
           },
-        ],
+        },
       },
       {
-        id: 'participation-2',
-        targetContestNumber: 2950,
-        paymentStatus: PaymentStatus.PAID,
-        aiGenerationStatus: AiGenerationStatus.DONE,
-        amountCents: 1200,
+        id: 'game-manual-2',
+        numbers: [7, 8, 9, 10, 11, 12],
+        origin: GameOrigin.USER,
+        algorithmVersion: null,
         createdAt: NOW,
-        paidAt: NOW,
-        cancelledAt: null,
-        user: {
-          name: 'Bruno',
-          cpfEncrypted: encryptCpf('52998224725', CPF_ENC_KEY),
+        participation: {
+          targetContestNumber: 2950,
+          paymentStatus: PaymentStatus.PAID,
+          aiGenerationStatus: AiGenerationStatus.DONE,
+          amountCents: 1200,
+          createdAt: NOW,
+          paidAt: NOW,
+          cancelledAt: null,
+          user: {
+            name: 'Bruno',
+            cpfEncrypted: encryptCpf('52998224725', CPF_ENC_KEY),
+          },
         },
-        games: [
-          {
-            numbers: [7, 8, 9, 10, 11, 12],
-            origin: GameOrigin.USER,
-            algorithmVersion: null,
+      },
+      {
+        id: 'game-ai-2',
+        numbers: [13, 14, 15, 16, 17, 18],
+        origin: GameOrigin.AI,
+        algorithmVersion: 'stats-v1',
+        createdAt: NOW,
+        participation: {
+          targetContestNumber: 2950,
+          paymentStatus: PaymentStatus.PAID,
+          aiGenerationStatus: AiGenerationStatus.DONE,
+          amountCents: 1200,
+          createdAt: NOW,
+          paidAt: NOW,
+          cancelledAt: null,
+          user: {
+            name: 'Bruno',
+            cpfEncrypted: encryptCpf('52998224725', CPF_ENC_KEY),
           },
-          {
-            numbers: [13, 14, 15, 16, 17, 18],
-            origin: GameOrigin.AI,
-            algorithmVersion: 'stats-v1',
-          },
-        ],
+        },
       },
     ]);
 
@@ -308,22 +321,34 @@ describe('AiGenerationService (admin)', () => {
       META,
     );
 
-    expect(result.total).toBe(2);
-    expect(result.filename).toMatch(/^bolao-participacoes-.*\.xlsx$/);
+    expect(result.total).toBe(3);
+    expect(result.filename).toMatch(/^bolao-jogos-.*\.xlsx$/);
 
     const workbook = new Workbook();
     await workbook.xlsx.load(
       result.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0],
     );
-    const sheet = workbook.getWorksheet('Participacoes e jogos');
+    const sheet = workbook.getWorksheet('Jogos');
     expect(sheet).toBeDefined();
     expect(sheet!.getRow(2).getCell(2).value).toBe('111.444.777-35');
+    expect(sheet!.getRow(2).getCell(4).value).toBe('Manual');
     expect(sheet!.getRow(2).getCell(7).value).toBe('Pendente');
     expect(sheet!.getRow(3).getCell(2).value).toBe('529.982.247-25');
     expect(sheet!.getRow(3).getCell(7).value).toBe('Pago');
-    expect(sheet!.getRow(3).getCell(5).value).toBe('13 - 14 - 15 - 16 - 17 - 18');
+    expect(sheet!.getRow(4).getCell(4).value).toBe('IA');
+    expect(sheet!.getRow(4).getCell(5).value).toBe(
+      '13 - 14 - 15 - 16 - 17 - 18',
+    );
+    expect(prisma.game.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          origin: { in: [GameOrigin.USER, GameOrigin.AI] },
+          deletedAt: null,
+        },
+      }),
+    );
     expect(audit.log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'PARTICIPATIONS_EXPORTED' }),
+      expect.objectContaining({ action: 'GAMES_EXPORTED' }),
     );
   });
 });
