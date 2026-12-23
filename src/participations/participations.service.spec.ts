@@ -43,7 +43,9 @@ interface PrismaMock {
   };
   game: {
     findUnique: jest.Mock;
+    findFirst: jest.Mock;
     create: jest.Mock;
+    deleteMany: jest.Mock;
     findMany: jest.Mock;
     count: jest.Mock;
   };
@@ -68,7 +70,9 @@ function createPrismaMock(): PrismaMock {
     },
     game: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
       create: jest.fn(),
+      deleteMany: jest.fn(),
       findMany: jest.fn(),
       count: jest.fn(),
     },
@@ -336,6 +340,161 @@ describe('ParticipationsService', () => {
         response: { code: 'DUPLICATE_COMBINATION' },
       });
       expect(audit.log).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('restoreManualGame', () => {
+    function aiGameWithoutManual() {
+      return {
+        participationId: 'participation-1',
+        participation: {
+          id: 'participation-1',
+          cancelledAt: null,
+          games: [{ origin: GameOrigin.AI }],
+        },
+      };
+    }
+
+    function restoredParticipation() {
+      return {
+        ...participationRecord(),
+        user: { id: USER.id, name: USER.name },
+      };
+    }
+
+    it('adiciona o manual na participacao que ja possui o jogo da IA', async () => {
+      prisma.game.findFirst
+        .mockResolvedValueOnce(aiGameWithoutManual())
+        .mockResolvedValueOnce(null);
+      prisma.user.updateMany.mockResolvedValue({ count: 1 });
+      prisma.game.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.game.findUnique.mockResolvedValue(null);
+      prisma.game.create.mockResolvedValue({ id: 'game-manual-new' });
+      prisma.participation.findUnique.mockResolvedValue(
+        restoredParticipation(),
+      );
+
+      const result = await service.restoreManualGame(
+        USER,
+        { numbers: [53, 5, 42, 10, 33, 23] },
+        META,
+      );
+
+      expect(prisma.participation.create).not.toHaveBeenCalled();
+      expect(prisma.game.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: USER.id,
+            participationId: 'participation-1',
+            numbers: [5, 10, 23, 33, 42, 53],
+            normalizedCombination: '05-10-23-33-42-53',
+            origin: GameOrigin.USER,
+          }),
+        }),
+      );
+      expect(prisma.game.deleteMany).toHaveBeenCalledWith({
+        where: {
+          userId: USER.id,
+          origin: GameOrigin.USER,
+          deletedAt: { not: null },
+        },
+      });
+      expect(result.manualGame).toMatchObject({ id: 'game-manual' });
+      expect(result.aiGame).toMatchObject({ id: 'game-ai' });
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'MANUAL_GAME_RESTORED',
+          entityId: 'game-manual-new',
+        }),
+      );
+    });
+
+    it('recusa quando o usuario ja possui jogo manual ativo em outra participacao', async () => {
+      prisma.game.findFirst
+        .mockResolvedValueOnce(aiGameWithoutManual())
+        .mockResolvedValueOnce({ id: 'manual-active' });
+
+      await expect(
+        service.restoreManualGame(
+          USER,
+          { numbers: [5, 10, 23, 33, 42, 53] },
+          META,
+        ),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: { code: 'MANUAL_GAME_ALREADY_EXISTS' },
+      });
+
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
+      expect(prisma.game.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.game.create).not.toHaveBeenCalled();
+      expect(prisma.participation.create).not.toHaveBeenCalled();
+      expect(audit.log).not.toHaveBeenCalled();
+    });
+
+    it('recusa quando a participacao da IA ja possui jogo manual', async () => {
+      prisma.game.findFirst.mockResolvedValueOnce({
+        participationId: 'participation-1',
+        participation: {
+          id: 'participation-1',
+          cancelledAt: null,
+          games: [{ origin: GameOrigin.AI }, { origin: GameOrigin.USER }],
+        },
+      });
+
+      await expect(
+        service.restoreManualGame(
+          USER,
+          { numbers: [5, 10, 23, 33, 42, 53] },
+          META,
+        ),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: { code: 'MANUAL_GAME_ALREADY_EXISTS' },
+      });
+
+      expect(prisma.game.create).not.toHaveBeenCalled();
+      expect(prisma.participation.create).not.toHaveBeenCalled();
+    });
+
+    it('recusa quando o usuario ainda esta bloqueado pelo limite de jogo manual', async () => {
+      prisma.game.findFirst
+        .mockResolvedValueOnce(aiGameWithoutManual())
+        .mockResolvedValueOnce(null);
+      prisma.user.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.restoreManualGame(
+          USER,
+          { numbers: [5, 10, 23, 33, 42, 53] },
+          META,
+        ),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: { code: 'MANUAL_GAME_ALREADY_CREATED' },
+      });
+
+      expect(prisma.game.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.game.create).not.toHaveBeenCalled();
+      expect(prisma.participation.create).not.toHaveBeenCalled();
+    });
+
+    it('recusa quando o usuario nao possui jogo da IA', async () => {
+      prisma.game.findFirst.mockResolvedValueOnce(null);
+
+      await expect(
+        service.restoreManualGame(
+          USER,
+          { numbers: [5, 10, 23, 33, 42, 53] },
+          META,
+        ),
+      ).rejects.toMatchObject({
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        response: { code: 'AI_GAME_NOT_FOUND' },
+      });
+
+      expect(prisma.game.create).not.toHaveBeenCalled();
+      expect(prisma.participation.create).not.toHaveBeenCalled();
     });
   });
 

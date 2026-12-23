@@ -13,6 +13,7 @@ import {
   PaymentStatus,
   Prisma,
 } from '@prisma/client';
+import { Workbook } from 'exceljs';
 import { AuditService } from '../audit/audit.service';
 import {
   AuthenticatedUser,
@@ -27,6 +28,7 @@ import {
   normalizeCombination,
   sortNumbers,
 } from '../common/utils/combination.util';
+import { decryptCpf } from '../common/utils/cpf.util';
 import { isUniqueConstraintError } from '../common/utils/prisma-error.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { COMBINATION_GENERATOR } from './ai-generator.constants';
@@ -69,6 +71,12 @@ export interface AdminAiGameView {
   normalizedCombination: string;
   algorithmVersion: string | null;
   createdAt: Date;
+}
+
+export interface AiGamesExportResult {
+  buffer: Buffer;
+  filename: string;
+  total: number;
 }
 
 @Injectable()
@@ -242,24 +250,7 @@ export class AiGenerationService {
   async listAiGames(
     query: ListAiGamesQueryDto,
   ): Promise<PaginatedResult<AdminAiGameView>> {
-    const participationWhere: Prisma.ParticipationWhereInput = {};
-    if (query.contestNumber) {
-      participationWhere.targetContestNumber = query.contestNumber;
-    }
-    if (query.search?.trim()) {
-      participationWhere.user = {
-        name: { contains: query.search.trim(), mode: 'insensitive' },
-      };
-    }
-
-    const where: Prisma.GameWhereInput = {
-      origin: GameOrigin.AI,
-      deletedAt: null,
-      ...(Object.keys(participationWhere).length > 0
-        ? { participation: { is: participationWhere } }
-        : {}),
-    };
-
+    const where = this.buildAiGamesWhere(query);
     const skip = (query.page - 1) * query.pageSize;
 
     const [total, games] = await this.prisma.$transaction([
@@ -300,6 +291,157 @@ export class AiGenerationService {
       })),
       meta: buildPaginationMeta(query.page, query.pageSize, total),
     };
+  }
+
+  async exportAiGames(
+    actor: AuthenticatedUser,
+    query: ListAiGamesQueryDto,
+    meta: RequestMeta,
+  ): Promise<AiGamesExportResult> {
+    const where = this.buildAiGamesWhere(query);
+
+    const games = await this.prisma.game.findMany({
+      where,
+      orderBy: {
+        createdAt: query.sort === 'createdAt:asc' ? 'asc' : 'desc',
+      },
+      include: {
+        participation: {
+          select: {
+            targetContestNumber: true,
+            paymentStatus: true,
+            aiGenerationStatus: true,
+            user: { select: { name: true, cpfEncrypted: true } },
+          },
+        },
+      },
+    });
+
+    const workbook = new Workbook();
+    workbook.creator = 'Bolao dos Amigos';
+    workbook.created = new Date();
+
+    const sheet = workbook.addWorksheet('Jogos da IA');
+    sheet.columns = [
+      { header: 'Participante', key: 'participantName', width: 32 },
+      { header: 'CPF', key: 'cpf', width: 18 },
+      { header: 'Concurso', key: 'contestNumber', width: 12 },
+      { header: 'Dezenas', key: 'numbers', width: 28 },
+      { header: 'Algoritmo', key: 'algorithmVersion', width: 16 },
+      { header: 'Pagamento', key: 'paymentStatus', width: 14 },
+      { header: 'Status IA', key: 'aiGenerationStatus', width: 14 },
+      { header: 'Gerado em', key: 'createdAt', width: 20 },
+    ];
+
+    const headerRow = sheet.getRow(1);
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    headerRow.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF1E293B' },
+    };
+    headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+    headerRow.height = 22;
+
+    for (const game of games) {
+      const row = sheet.addRow({
+        participantName: game.participation.user.name,
+        cpf: this.formatStoredCpf(game.participation.user.cpfEncrypted),
+        contestNumber: game.participation.targetContestNumber,
+        numbers: game.numbers
+          .map((number) => String(number).padStart(2, '0'))
+          .join(' - '),
+        algorithmVersion: game.algorithmVersion ?? '—',
+        paymentStatus: this.paymentStatusLabel(game.participation.paymentStatus),
+        aiGenerationStatus: this.aiStatusLabel(
+          game.participation.aiGenerationStatus,
+        ),
+        createdAt: game.createdAt,
+      });
+      row.getCell('cpf').numFmt = '@';
+      row.getCell('createdAt').numFmt = 'dd/mm/yyyy hh:mm';
+    }
+
+    sheet.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: Math.max(games.length + 1, 1), column: 8 },
+    };
+    sheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[-:T]/g, '')
+      .slice(0, 12);
+    const filename = `jogos-ia-${stamp}.xlsx`;
+
+    await this.audit.log({
+      userId: actor.id,
+      action: 'AI_GAMES_EXPORTED',
+      entity: 'Game',
+      metadata: {
+        total: games.length,
+        search: query.search?.trim() || null,
+        contestNumber: query.contestNumber ?? null,
+      },
+      ...meta,
+    });
+
+    return { buffer, filename, total: games.length };
+  }
+
+  private buildAiGamesWhere(query: ListAiGamesQueryDto): Prisma.GameWhereInput {
+    const participationWhere: Prisma.ParticipationWhereInput = {};
+    if (query.contestNumber) {
+      participationWhere.targetContestNumber = query.contestNumber;
+    }
+    if (query.search?.trim()) {
+      participationWhere.user = {
+        name: { contains: query.search.trim(), mode: 'insensitive' },
+      };
+    }
+
+    return {
+      origin: GameOrigin.AI,
+      deletedAt: null,
+      ...(Object.keys(participationWhere).length > 0
+        ? { participation: { is: participationWhere } }
+        : {}),
+    };
+  }
+
+  private formatStoredCpf(cpfEncrypted: string): string {
+    try {
+      const cpf = decryptCpf(
+        cpfEncrypted,
+        this.config.getOrThrow<string>('CPF_ENC_KEY'),
+      );
+      return cpf.length === 11
+        ? cpf.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4')
+        : cpf;
+    } catch {
+      return 'CPF indisponivel';
+    }
+  }
+
+  private paymentStatusLabel(status: PaymentStatus): string {
+    const labels: Record<PaymentStatus, string> = {
+      [PaymentStatus.PENDING]: 'Pendente',
+      [PaymentStatus.PAID]: 'Pago',
+      [PaymentStatus.CANCELLED]: 'Cancelado',
+    };
+    return labels[status] ?? status;
+  }
+
+  private aiStatusLabel(status: AiGenerationStatus): string {
+    const labels: Record<AiGenerationStatus, string> = {
+      [AiGenerationStatus.NOT_STARTED]: 'Nao iniciada',
+      [AiGenerationStatus.PENDING]: 'Pendente',
+      [AiGenerationStatus.PROCESSING]: 'Processando',
+      [AiGenerationStatus.DONE]: 'Concluida',
+      [AiGenerationStatus.FAILED]: 'Falhou',
+    };
+    return labels[status] ?? status;
   }
 
   async generateForUser(

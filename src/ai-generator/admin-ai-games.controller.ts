@@ -1,8 +1,12 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
+import type { Request, Response } from 'express';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
+import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 import { PaginatedResult } from '../common/pagination';
+import { requestMeta } from '../common/utils/request-meta.util';
 import {
   AdminAiGameView,
   AiGenerationService,
@@ -24,5 +28,34 @@ export class AdminAiGamesController {
     @Query() query: ListAiGamesQueryDto,
   ): Promise<PaginatedResult<AdminAiGameView>> {
     return this.aiGeneration.listAiGames(query);
+  }
+
+  @Get('games/export')
+  @ApiOperation({
+    summary:
+      'Exporta planilha Excel com jogos, nomes e CPFs dos participantes (somente ADMIN)',
+  })
+  async export(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Query() query: ListAiGamesQueryDto,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const { buffer, filename } = await this.aiGeneration.exportAiGames(
+      actor,
+      query,
+      requestMeta(request),
+    );
+
+    response.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    response.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`,
+    );
+    response.setHeader('Content-Length', buffer.length.toString());
+    response.end(buffer);
   }
 }

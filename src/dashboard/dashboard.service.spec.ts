@@ -145,6 +145,80 @@ describe('DashboardService', () => {
     });
   });
 
+  it('sinaliza restauracao do manual apenas quando o usuario so tem o jogo da IA', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      manualGameCreatedAt: null,
+      aiGameGeneratedAt: NOW,
+    });
+    prisma.game.findMany.mockResolvedValue([]);
+    prisma.game.findFirst.mockResolvedValue({
+      participationId: 'participation-1',
+    });
+
+    const result = await service.getMyDashboard('user-1');
+
+    expect(prisma.game.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: 'user-1',
+          origin: GameOrigin.AI,
+          participation: {
+            is: {
+              cancelledAt: null,
+              games: {
+                none: { origin: GameOrigin.USER, deletedAt: null },
+              },
+            },
+          },
+        }),
+      }),
+    );
+    expect(result.pendingManualGameParticipationId).toBe('participation-1');
+  });
+
+  it('nao sinaliza restauracao para usuario que ja criou o jogo manual', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      manualGameCreatedAt: NOW,
+      aiGameGeneratedAt: NOW,
+    });
+    prisma.game.findMany.mockResolvedValue([]);
+    prisma.game.findFirst.mockResolvedValue({
+      participationId: 'participation-1',
+    });
+
+    const result = await service.getMyDashboard('user-1');
+
+    expect(result.canCreateManualGame).toBe(false);
+    expect(result.pendingManualGameParticipationId).toBeNull();
+  });
+
+  it('nao sinaliza restauracao quando existe jogo manual ativo', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      manualGameCreatedAt: null,
+      aiGameGeneratedAt: NOW,
+    });
+    prisma.game.findMany.mockResolvedValue([
+      {
+        id: 'game-manual',
+        participationId: 'participation-1',
+        origin: GameOrigin.USER,
+        numbers: [1, 2, 3, 4, 5, 6],
+        createdAt: NOW,
+        participation: {
+          paymentStatus: PaymentStatus.PENDING,
+          targetContestNumber: 2950,
+        },
+      },
+    ]);
+    prisma.game.findFirst.mockResolvedValue({
+      participationId: 'participation-1',
+    });
+
+    const result = await service.getMyDashboard('user-1');
+
+    expect(result.pendingManualGameParticipationId).toBeNull();
+  });
+
   it('retorna indicadores administrativos e series para graficos', async () => {
     prisma.user.count.mockResolvedValue(10);
     prisma.participation.count
