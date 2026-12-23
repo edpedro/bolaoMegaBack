@@ -12,6 +12,7 @@ import {
   GameOrigin,
   PaymentStatus,
   Prisma,
+  Role,
 } from '@prisma/client';
 import { Workbook } from 'exceljs';
 import { AuditService } from '../audit/audit.service';
@@ -316,26 +317,44 @@ export class AiGenerationService {
         : {}),
     };
 
-    const games = await this.prisma.game.findMany({
-      where,
-      orderBy: {
-        createdAt: query.sort === 'createdAt:asc' ? 'asc' : 'desc',
-      },
-      include: {
-        participation: {
-          select: {
-            targetContestNumber: true,
-            paymentStatus: true,
-            aiGenerationStatus: true,
-            amountCents: true,
-            createdAt: true,
-            paidAt: true,
-            cancelledAt: true,
-            user: { select: { name: true, cpfEncrypted: true } },
+    const [games, usersWithoutParticipation] = await Promise.all([
+      this.prisma.game.findMany({
+        where,
+        orderBy: {
+          createdAt: query.sort === 'createdAt:asc' ? 'asc' : 'desc',
+        },
+        include: {
+          participation: {
+            select: {
+              targetContestNumber: true,
+              paymentStatus: true,
+              aiGenerationStatus: true,
+              amountCents: true,
+              createdAt: true,
+              paidAt: true,
+              cancelledAt: true,
+              user: { select: { name: true, cpfEncrypted: true } },
+            },
           },
         },
-      },
-    });
+      }),
+      this.prisma.user.findMany({
+        where: {
+          role: Role.USER,
+          participations: { none: {} },
+          ...(query.search?.trim()
+            ? {
+                name: {
+                  contains: query.search.trim(),
+                  mode: 'insensitive' as const,
+                },
+              }
+            : {}),
+        },
+        orderBy: { name: 'asc' },
+        select: { name: true, cpfEncrypted: true },
+      }),
+    ]);
 
     const workbook = new Workbook();
     workbook.creator = 'Bolao dos Amigos';
@@ -410,9 +429,34 @@ export class AiGenerationService {
       };
     }
 
+    for (const user of usersWithoutParticipation) {
+      const row = sheet.addRow({
+        participantName: user.name,
+        cpf: this.formatStoredCpf(user.cpfEncrypted),
+        contestNumber: '—',
+        origin: 'Sem participação',
+        numbers: '—',
+        algorithmVersion: '—',
+        paymentStatus: 'Sem participação',
+        aiGenerationStatus: '—',
+        amount: null,
+        createdAt: null,
+        participationCreatedAt: null,
+        paidAt: null,
+        cancelledAt: null,
+      });
+      row.getCell('cpf').numFmt = '@';
+      row.getCell('paymentStatus').font = {
+        bold: true,
+        color: { argb: 'FF64748B' },
+      };
+    }
+
+    const totalRows = games.length + usersWithoutParticipation.length;
+
     sheet.autoFilter = {
       from: { row: 1, column: 1 },
-      to: { row: Math.max(games.length + 1, 1), column: 13 },
+      to: { row: Math.max(totalRows + 1, 1), column: 13 },
     };
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
 
@@ -428,14 +472,16 @@ export class AiGenerationService {
       action: 'GAMES_EXPORTED',
       entity: 'Game',
       metadata: {
-        total: games.length,
+        total: totalRows,
+        games: games.length,
+        withoutParticipation: usersWithoutParticipation.length,
         search: query.search?.trim() || null,
         contestNumber: query.contestNumber ?? null,
       },
       ...meta,
     });
 
-    return { buffer, filename, total: games.length };
+    return { buffer, filename, total: totalRows };
   }
 
   private formatNumbers(numbers: number[] | undefined): string {

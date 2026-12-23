@@ -7,6 +7,7 @@ import {
   AiGenerationStatus,
   GameOrigin,
   PaymentStatus,
+  Role,
 } from '@prisma/client';
 import { Workbook } from 'exceljs';
 import { AuditService } from '../audit/audit.service';
@@ -26,7 +27,11 @@ const CPF_ENC_KEY = Buffer.alloc(32, 7).toString('base64');
 
 describe('AiGenerationService (admin)', () => {
   let prisma: {
-    user: { findUnique: jest.Mock; updateMany: jest.Mock };
+    user: {
+      findUnique: jest.Mock;
+      findMany: jest.Mock;
+      updateMany: jest.Mock;
+    };
     participation: {
       findUnique: jest.Mock;
       updateMany: jest.Mock;
@@ -48,6 +53,7 @@ describe('AiGenerationService (admin)', () => {
     prisma = {
       user: {
         findUnique: jest.fn().mockResolvedValue({ aiGameGeneratedAt: null }),
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       participation: {
@@ -251,7 +257,7 @@ describe('AiGenerationService (admin)', () => {
     });
   });
 
-  it('exporta planilha com todos os jogos manuais e IA, nomes, CPFs e status', async () => {
+  it('exporta planilha com todos os jogos manuais e IA, nomes, CPFs e status e usuarios sem participacao', async () => {
     prisma.game.findMany.mockResolvedValue([
       {
         id: 'game-manual-1',
@@ -314,6 +320,12 @@ describe('AiGenerationService (admin)', () => {
         },
       },
     ]);
+    prisma.user.findMany.mockResolvedValue([
+      {
+        name: 'Carla',
+        cpfEncrypted: encryptCpf('39053344705', CPF_ENC_KEY),
+      },
+    ]);
 
     const result = await service.exportGames(
       ACTOR,
@@ -321,7 +333,7 @@ describe('AiGenerationService (admin)', () => {
       META,
     );
 
-    expect(result.total).toBe(3);
+    expect(result.total).toBe(4);
     expect(result.filename).toMatch(/^bolao-jogos-.*\.xlsx$/);
 
     const workbook = new Workbook();
@@ -339,11 +351,23 @@ describe('AiGenerationService (admin)', () => {
     expect(sheet!.getRow(4).getCell(5).value).toBe(
       '13 - 14 - 15 - 16 - 17 - 18',
     );
+    expect(sheet!.getRow(5).getCell(1).value).toBe('Carla');
+    expect(sheet!.getRow(5).getCell(2).value).toBe('390.533.447-05');
+    expect(sheet!.getRow(5).getCell(4).value).toBe('Sem participação');
+    expect(sheet!.getRow(5).getCell(7).value).toBe('Sem participação');
     expect(prisma.game.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           origin: { in: [GameOrigin.USER, GameOrigin.AI] },
           deletedAt: null,
+        },
+      }),
+    );
+    expect(prisma.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          role: Role.USER,
+          participations: { none: {} },
         },
       }),
     );
