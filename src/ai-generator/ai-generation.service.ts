@@ -293,26 +293,31 @@ export class AiGenerationService {
     };
   }
 
-  async exportAiGames(
+  async exportGames(
     actor: AuthenticatedUser,
     query: ListAiGamesQueryDto,
     meta: RequestMeta,
   ): Promise<AiGamesExportResult> {
-    const where = this.buildAiGamesWhere(query);
+    const where: Prisma.ParticipationWhereInput = {};
+    if (query.contestNumber) {
+      where.targetContestNumber = query.contestNumber;
+    }
+    if (query.search?.trim()) {
+      where.user = {
+        name: { contains: query.search.trim(), mode: 'insensitive' },
+      };
+    }
 
-    const games = await this.prisma.game.findMany({
+    const participations = await this.prisma.participation.findMany({
       where,
       orderBy: {
         createdAt: query.sort === 'createdAt:asc' ? 'asc' : 'desc',
       },
       include: {
-        participation: {
-          select: {
-            targetContestNumber: true,
-            paymentStatus: true,
-            aiGenerationStatus: true,
-            user: { select: { name: true, cpfEncrypted: true } },
-          },
+        user: { select: { name: true, cpfEncrypted: true } },
+        games: {
+          where: { deletedAt: null },
+          select: { numbers: true, origin: true, algorithmVersion: true },
         },
       },
     });
@@ -321,16 +326,20 @@ export class AiGenerationService {
     workbook.creator = 'Bolao dos Amigos';
     workbook.created = new Date();
 
-    const sheet = workbook.addWorksheet('Jogos da IA');
+    const sheet = workbook.addWorksheet('Participacoes e jogos');
     sheet.columns = [
       { header: 'Participante', key: 'participantName', width: 32 },
       { header: 'CPF', key: 'cpf', width: 18 },
       { header: 'Concurso', key: 'contestNumber', width: 12 },
-      { header: 'Dezenas', key: 'numbers', width: 28 },
-      { header: 'Algoritmo', key: 'algorithmVersion', width: 16 },
-      { header: 'Pagamento', key: 'paymentStatus', width: 14 },
-      { header: 'Status IA', key: 'aiGenerationStatus', width: 14 },
-      { header: 'Gerado em', key: 'createdAt', width: 20 },
+      { header: 'Dezenas (manual)', key: 'manualNumbers', width: 26 },
+      { header: 'Dezenas (IA)', key: 'aiNumbers', width: 26 },
+      { header: 'Algoritmo IA', key: 'algorithmVersion', width: 16 },
+      { header: 'Status', key: 'paymentStatus', width: 14 },
+      { header: 'Status IA', key: 'aiGenerationStatus', width: 16 },
+      { header: 'Valor', key: 'amount', width: 14 },
+      { header: 'Criado em', key: 'createdAt', width: 20 },
+      { header: 'Pago em', key: 'paidAt', width: 20 },
+      { header: 'Cancelado em', key: 'cancelledAt', width: 20 },
     ];
 
     const headerRow = sheet.getRow(1);
@@ -343,28 +352,52 @@ export class AiGenerationService {
     headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
     headerRow.height = 22;
 
-    for (const game of games) {
+    for (const participation of participations) {
+      const manualGame = participation.games.find(
+        (game) => game.origin === GameOrigin.USER,
+      );
+      const aiGame = participation.games.find(
+        (game) => game.origin === GameOrigin.AI,
+      );
+
       const row = sheet.addRow({
-        participantName: game.participation.user.name,
-        cpf: this.formatStoredCpf(game.participation.user.cpfEncrypted),
-        contestNumber: game.participation.targetContestNumber,
-        numbers: game.numbers
-          .map((number) => String(number).padStart(2, '0'))
-          .join(' - '),
-        algorithmVersion: game.algorithmVersion ?? '—',
-        paymentStatus: this.paymentStatusLabel(game.participation.paymentStatus),
+        participantName: participation.user.name,
+        cpf: this.formatStoredCpf(participation.user.cpfEncrypted),
+        contestNumber: participation.targetContestNumber,
+        manualNumbers: this.formatNumbers(manualGame?.numbers),
+        aiNumbers: this.formatNumbers(aiGame?.numbers),
+        algorithmVersion: aiGame?.algorithmVersion ?? '—',
+        paymentStatus: this.paymentStatusLabel(participation.paymentStatus),
         aiGenerationStatus: this.aiStatusLabel(
-          game.participation.aiGenerationStatus,
+          participation.aiGenerationStatus,
         ),
-        createdAt: game.createdAt,
+        amount: participation.amountCents / 100,
+        createdAt: participation.createdAt,
+        paidAt: participation.paidAt,
+        cancelledAt: participation.cancelledAt,
       });
+
       row.getCell('cpf').numFmt = '@';
+      row.getCell('amount').numFmt = '"R$" #,##0.00';
       row.getCell('createdAt').numFmt = 'dd/mm/yyyy hh:mm';
+      row.getCell('paidAt').numFmt = 'dd/mm/yyyy hh:mm';
+      row.getCell('cancelledAt').numFmt = 'dd/mm/yyyy hh:mm';
+
+      const statusColor =
+        participation.paymentStatus === PaymentStatus.PAID
+          ? 'FF15803D'
+          : participation.paymentStatus === PaymentStatus.PENDING
+            ? 'FFB45309'
+            : 'FFB91C1C';
+      row.getCell('paymentStatus').font = {
+        bold: true,
+        color: { argb: statusColor },
+      };
     }
 
     sheet.autoFilter = {
       from: { row: 1, column: 1 },
-      to: { row: Math.max(games.length + 1, 1), column: 8 },
+      to: { row: Math.max(participations.length + 1, 1), column: 12 },
     };
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
 
@@ -373,21 +406,30 @@ export class AiGenerationService {
       .toISOString()
       .replace(/[-:T]/g, '')
       .slice(0, 12);
-    const filename = `jogos-ia-${stamp}.xlsx`;
+    const filename = `bolao-participacoes-${stamp}.xlsx`;
 
     await this.audit.log({
       userId: actor.id,
-      action: 'AI_GAMES_EXPORTED',
-      entity: 'Game',
+      action: 'PARTICIPATIONS_EXPORTED',
+      entity: 'Participation',
       metadata: {
-        total: games.length,
+        total: participations.length,
         search: query.search?.trim() || null,
         contestNumber: query.contestNumber ?? null,
       },
       ...meta,
     });
 
-    return { buffer, filename, total: games.length };
+    return { buffer, filename, total: participations.length };
+  }
+
+  private formatNumbers(numbers: number[] | undefined): string {
+    if (!numbers || numbers.length === 0) {
+      return '—';
+    }
+    return numbers
+      .map((number) => String(number).padStart(2, '0'))
+      .join(' - ');
   }
 
   private buildAiGamesWhere(query: ListAiGamesQueryDto): Prisma.GameWhereInput {

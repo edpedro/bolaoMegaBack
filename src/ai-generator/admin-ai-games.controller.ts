@@ -33,7 +33,7 @@ export class AdminAiGamesController {
   @Get('games/export')
   @ApiOperation({
     summary:
-      'Exporta planilha Excel com jogos, nomes e CPFs dos participantes (somente ADMIN)',
+      'Exporta planilha Excel com jogos, nomes, CPFs e status dos participantes (somente ADMIN)',
   })
   async export(
     @CurrentUser() actor: AuthenticatedUser,
@@ -41,7 +41,7 @@ export class AdminAiGamesController {
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
-    const { buffer, filename } = await this.aiGeneration.exportAiGames(
+    const { buffer, filename } = await this.aiGeneration.exportGames(
       actor,
       query,
       requestMeta(request),

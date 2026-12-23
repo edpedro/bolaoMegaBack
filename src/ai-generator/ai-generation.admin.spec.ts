@@ -8,11 +8,13 @@ import {
   GameOrigin,
   PaymentStatus,
 } from '@prisma/client';
+import { Workbook } from 'exceljs';
 import { AuditService } from '../audit/audit.service';
 import {
   AuthenticatedUser,
   RequestMeta,
 } from '../common/interfaces/authenticated-user.interface';
+import { encryptCpf } from '../common/utils/cpf.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiGenerationService } from './ai-generation.service';
 import { CombinationGenerator } from './interfaces/combination-generator.interface';
@@ -20,11 +22,16 @@ import { CombinationGenerator } from './interfaces/combination-generator.interfa
 const META: RequestMeta = { ip: '127.0.0.1', userAgent: 'jest' };
 const ACTOR = { id: 'admin-1' } as AuthenticatedUser;
 const NOW = new Date('2026-12-03T18:00:00.000Z');
+const CPF_ENC_KEY = Buffer.alloc(32, 7).toString('base64');
 
 describe('AiGenerationService (admin)', () => {
   let prisma: {
     user: { findUnique: jest.Mock; updateMany: jest.Mock };
-    participation: { findUnique: jest.Mock; updateMany: jest.Mock };
+    participation: {
+      findUnique: jest.Mock;
+      updateMany: jest.Mock;
+      findMany: jest.Mock;
+    };
     game: {
       findFirst: jest.Mock;
       create: jest.Mock;
@@ -46,6 +53,7 @@ describe('AiGenerationService (admin)', () => {
       participation: {
         findUnique: jest.fn(),
         updateMany: jest.fn(),
+        findMany: jest.fn(),
       },
       game: {
         findFirst: jest.fn(),
@@ -75,7 +83,15 @@ describe('AiGenerationService (admin)', () => {
     service = new AiGenerationService(
       prisma as unknown as PrismaService,
       audit as unknown as AuditService,
-      { get: jest.fn((_key: string, fallback?: string) => fallback) } as never,
+      {
+        get: jest.fn((_key: string, fallback?: string) => fallback),
+        getOrThrow: jest.fn((key: string) => {
+          if (key === 'CPF_ENC_KEY') {
+            return CPF_ENC_KEY;
+          }
+          throw new Error(`Variavel ausente: ${key}`);
+        }),
+      } as never,
       generator as CombinationGenerator,
     );
   });
@@ -233,5 +249,81 @@ describe('AiGenerationService (admin)', () => {
       participantName: 'Ana',
       targetContestNumber: 2950,
     });
+  });
+
+  it('exporta planilha com jogos, nomes, CPFs e status pendente/pago', async () => {
+    prisma.participation.findMany.mockResolvedValue([
+      {
+        id: 'participation-1',
+        targetContestNumber: 2950,
+        paymentStatus: PaymentStatus.PENDING,
+        aiGenerationStatus: AiGenerationStatus.NOT_STARTED,
+        amountCents: 1200,
+        createdAt: NOW,
+        paidAt: null,
+        cancelledAt: null,
+        user: {
+          name: 'Ana',
+          cpfEncrypted: encryptCpf('11144477735', CPF_ENC_KEY),
+        },
+        games: [
+          {
+            numbers: [1, 2, 3, 4, 5, 6],
+            origin: GameOrigin.USER,
+            algorithmVersion: null,
+          },
+        ],
+      },
+      {
+        id: 'participation-2',
+        targetContestNumber: 2950,
+        paymentStatus: PaymentStatus.PAID,
+        aiGenerationStatus: AiGenerationStatus.DONE,
+        amountCents: 1200,
+        createdAt: NOW,
+        paidAt: NOW,
+        cancelledAt: null,
+        user: {
+          name: 'Bruno',
+          cpfEncrypted: encryptCpf('52998224725', CPF_ENC_KEY),
+        },
+        games: [
+          {
+            numbers: [7, 8, 9, 10, 11, 12],
+            origin: GameOrigin.USER,
+            algorithmVersion: null,
+          },
+          {
+            numbers: [13, 14, 15, 16, 17, 18],
+            origin: GameOrigin.AI,
+            algorithmVersion: 'stats-v1',
+          },
+        ],
+      },
+    ]);
+
+    const result = await service.exportGames(
+      ACTOR,
+      { page: 1, pageSize: 20, sort: 'createdAt:desc' },
+      META,
+    );
+
+    expect(result.total).toBe(2);
+    expect(result.filename).toMatch(/^bolao-participacoes-.*\.xlsx$/);
+
+    const workbook = new Workbook();
+    await workbook.xlsx.load(
+      result.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0],
+    );
+    const sheet = workbook.getWorksheet('Participacoes e jogos');
+    expect(sheet).toBeDefined();
+    expect(sheet!.getRow(2).getCell(2).value).toBe('111.444.777-35');
+    expect(sheet!.getRow(2).getCell(7).value).toBe('Pendente');
+    expect(sheet!.getRow(3).getCell(2).value).toBe('529.982.247-25');
+    expect(sheet!.getRow(3).getCell(7).value).toBe('Pago');
+    expect(sheet!.getRow(3).getCell(5).value).toBe('13 - 14 - 15 - 16 - 17 - 18');
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'PARTICIPATIONS_EXPORTED' }),
+    );
   });
 });
